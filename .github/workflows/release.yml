@@ -1,3 +1,4 @@
+cat <<'EOF' > .github/workflows/release.yml
 name: Release
 
 on:
@@ -22,7 +23,8 @@ jobs:
             libadwaita-1-dev \
             libx11-xcb-dev \
             libxcb1-dev \
-            pkg-config
+            pkg-config \
+            dpkg-dev
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -54,6 +56,56 @@ jobs:
       - name: Package standalone binary
         run: cp target/release/donut-taskmgr donut-taskmgr-x86_64
 
+      - name: Package .deb (Linux Mint / Ubuntu 24.04)
+        run: |
+          PKG_NAME="donut-taskmgr"
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          ARCH="$(dpkg --print-architecture)"
+          STAGE="target/deb-pkg/${PKG_NAME}_${VERSION}_${ARCH}"
+
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/DEBIAN"
+          make install PREFIX=/usr DESTDIR="$STAGE"
+
+          INSTALLED_SIZE="$(du -sk "$STAGE/usr" | awk '{print $1}')"
+
+          cat <<CONTROL > "$STAGE/DEBIAN/control"
+          Package: ${PKG_NAME}
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: ${ARCH}
+          Installed-Size: ${INSTALLED_SIZE}
+          Maintainer: Zero Action (DonutsDelivery) <online.donutsdelivery@localhost>
+          Depends: libc6 (>= 2.39), libgtk-4-1 (>= 4.12), libadwaita-1-0 (>= 1.4)
+          Recommends: libx11-6
+          Description: System process manager and performance monitor
+           DonutTaskManager is a lightweight native system monitor for Linux built with
+           GTK4 and libadwaita. It groups processes by application, graphs CPU, memory,
+           disk, network, and GPU usage, and manages startup entries and systemd services.
+          CONTROL
+
+          cat <<'POSTINST' > "$STAGE/DEBIAN/postinst"
+          #!/bin/sh
+          set -e
+          if [ "$1" = "configure" ]; then
+              gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
+              update-desktop-database /usr/share/applications 2>/dev/null || true
+          fi
+          POSTINST
+
+          cat <<'POSTRM' > "$STAGE/DEBIAN/postrm"
+          #!/bin/sh
+          set -e
+          if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+              gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
+              update-desktop-database /usr/share/applications 2>/dev/null || true
+          fi
+          POSTRM
+
+          chmod 755 "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/postrm"
+          dpkg-deb --build --root-owner-group "$STAGE" "donut-taskmgr-x86_64.deb"
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
@@ -61,3 +113,5 @@ jobs:
           files: |
             DonutTaskManager-x86_64.tar.gz
             donut-taskmgr-x86_64
+            donut-taskmgr-x86_64.deb
+EOF
